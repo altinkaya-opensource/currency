@@ -2,7 +2,7 @@
 # License AGPL-3.0 or later (http://www.gnu.org/licenses/agpl).
 {
     "name": "Currency Rate Update: Turkish Central Bank",
-    "version": "16.0.1.1.0",
+    "version": "16.0.1.2.0",
     "category": "Financial Management/Configuration",
     "summary": "Update exchange rates using TCMB.gov.tr",
     "author": "Yiğit Budak, Odoo Community Association (OCA)",
@@ -13,6 +13,7 @@
         "currency_rate_update",
     ],
     "data": [
+        "data/ir_cron.xml",
         "views/res_currency_rate_provider.xml",
     ],
 }

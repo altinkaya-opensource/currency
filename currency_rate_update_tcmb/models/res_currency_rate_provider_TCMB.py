@@ -1,12 +1,12 @@
 # Copyright 2023 Yiğit Budak (https://github.com/yibudak)
 # License AGPL-3.0 or later (http://www.gnu.org/licenses/agpl).
 import logging
-from datetime import date, timedelta
+from datetime import timedelta
 
 import requests
 from lxml.etree import fromstring
 
-from odoo import _, fields, models
+from odoo import _, api, fields, models
 
 _logger = logging.getLogger(__name__)
 
@@ -17,6 +17,8 @@ TCMB_RATE_TYPES = [
     "BanknoteBuying",
     "BanknoteSelling",
 ]
+TCMB_BULLETIN_URL = "https://www.tcmb.gov.tr/kurlar/%Y%m/%d%m%Y.xml"
+TCMB_TIMEOUT = 30  # seconds
 
 
 class ResCurrencyRateProviderTCMB(models.Model):
@@ -69,39 +71,46 @@ class ResCurrencyRateProviderTCMB(models.Model):
             "TRY",
         ]
 
-    def _get_last_tcmb_rates(self, current_date, currencies=None):
-        """ Get the last TCMB rates available before the given date. 
+    @api.model
+    def _update_missing_tcmb_rates(self):
+        """Fetch the bulletins published since the last update.
+
+        The documents of a day use the bulletin of the day before, which comes
+        out in the afternoon. The daily update fetches it only the next morning,
+        and tries again a day later when that fails.
+        """
+        today = fields.Date.context_today(self)
+        providers = self.search(
+            [
+                ("service", "=", "TCMB"),
+                ("daily", "=", True),
+                ("company_id.currency_rates_autoupdate", "=", True),
+                ("last_successful_run", "<", today),
+            ]
+        )
+        for provider in providers.with_context(scheduled=True):
+            provider._update(provider.last_successful_run + timedelta(days=1), today)
+
+    def _get_last_tcmb_rates(self, current_date, currencies):
+        """Get the rates of the last bulletin published before the given date.
 
         Args:
-            `current_date` (`datetime`): date to check the last rate before
-        for the currency
+            `current_date` (`date`): date to look before
             `currencies` (`list`): list of currencies to check
 
         Returns:
             `dict`: dictionary of currency rates
         """
-
-        currency_data = {}
-
-        date_before = current_date - timedelta(days=1)
-
-        while (current_date - date_before) < timedelta(days=30):
-            year = str(date_before.year)
-            month = f"{date_before.month:02d}"
-            day = f"{date_before.day:02d}"
-            url = f"https://www.tcmb.gov.tr/kurlar/{year}{month}/{day}{month}{year}.xml"
-            try:
-                currency_data = self.get_tcmb_currency_data(url, currencies)
-                break
-            except Exception:
-                date_before -= timedelta(days=1)
-
-        if not currency_data:
-            raise ValueError(
-                _("No currency rate available for last 30 days until %s") % current_date.strftime("%Y-%m-%d")
+        for days in range(1, 30):
+            rates = self._get_tcmb_rates(
+                current_date - timedelta(days=days), currencies
             )
-
-        return currency_data
+            if rates is not None:
+                return rates
+        raise ValueError(
+            _("No currency rate available for last 30 days until %s")
+            % current_date.strftime("%Y-%m-%d")
+        )
 
     def _obtain_rates(self, base_currency, currencies, date_from, date_to):
         self.ensure_one()
@@ -117,53 +126,21 @@ class ResCurrencyRateProviderTCMB(models.Model):
         if "TRY" in currencies:
             currencies.remove("TRY")
 
-        def daterange(start_date, end_date):
-            for n in range(int((end_date - start_date).days)):
-                yield start_date + timedelta(n)
-
+        today = fields.Date.context_today(self)
         result = {}
-        if date_from == date_to and date_from == date.today():
-            url = "https://www.tcmb.gov.tr/kurlar/today.xml"
-            rate_date = date.today().strftime("%Y-%m-%d")
-            try:
-                currency_data = self.get_tcmb_currency_data(url, currencies)
-                result[rate_date] = currency_data
-            except Exception:
+        last_rates = None
+        for days in range((date_to - date_from).days + 1):
+            single_date = date_from + timedelta(days=days)
+            rates = self._get_tcmb_rates(single_date, currencies)
+            if rates is None:
+                if single_date >= today:
+                    # The bulletin can still come: leave the day to a later run
+                    break
                 _logger.info(
-                    _("No currency rate on %s") % date_from.strftime("%Y-%m-%d")
+                    _("No currency rate on %s") % single_date.strftime("%Y-%m-%d")
                 )
-
-                result[rate_date] = self._get_last_tcmb_rates(date.today(), currencies)
-
-        else:
-            last_rate = None
-            for single_date in daterange(date_from, date_to):
-                year = str(single_date.year)
-                month = "{:02d}".format(single_date.month)
-                day = "{:02d}".format(single_date.day)
-                url = "https://www.tcmb.gov.tr/kurlar/%s%s/%s%s%s.xml" % (
-                    year,
-                    month,
-                    day,
-                    month,
-                    year,
-                )
-                rate_date = single_date.strftime("%Y-%m-%d")
-                try:
-                    currency_data = self.get_tcmb_currency_data(url, currencies)
-                    result[rate_date] = currency_data
-                    last_rate = currency_data
-                except Exception:
-                    _logger.info(
-                        _("No currency rate on %s") % single_date.strftime("%Y-%m-%d")
-                    )
-
-                    if not last_rate:
-                        last_rate = self._get_last_tcmb_rates(
-                            single_date, currencies)
-                    
-                    result[rate_date] = last_rate
-                        
+                rates = last_rates or self._get_last_tcmb_rates(single_date, currencies)
+            result[single_date.strftime("%Y-%m-%d")] = last_rates = rates
 
         content = result
         if invert_calculation:
@@ -182,9 +159,20 @@ class ResCurrencyRateProviderTCMB(models.Model):
         res["rate_ref"] = float(dom.findall(xpath_rate_ref)[0].text)
         return res
 
-    def get_tcmb_currency_data(self, url, currencies):
-        response = requests.get(url).text
-        dom = fromstring(response.encode("utf-8"))
+    def _get_tcmb_rates(self, single_date, currencies):
+        """Get the rates of the bulletin of a day, None if there is no bulletin.
+
+        TCMB answers 404 for weekends, holidays and a bulletin that is not out
+        yet. Every other failure is raised: the bulletin may exist, so the rates
+        of an older one must not be stored in its place.
+        """
+        response = requests.get(
+            single_date.strftime(TCMB_BULLETIN_URL), timeout=TCMB_TIMEOUT
+        )
+        if response.status_code == requests.codes.not_found:
+            return None
+        response.raise_for_status()
+        dom = fromstring(response.content)
 
         _logger.debug("TCMB sent a valid XML file")
         currency_data = {}
@@ -193,7 +181,8 @@ class ResCurrencyRateProviderTCMB(models.Model):
             for rate_type in TCMB_RATE_TYPES:
                 try:
                     curr_data = self.rate_retrieve(dom, currency, rate_type)
-                except TypeError:  # This means that the currency type is not exist in the currency list
+                except TypeError:
+                    # This means that the currency type is not exist in the currency list
                     curr_data = {"rate_ref": 1.0, "rate_currency": 1.0}
                 currency_data[currency][rate_type] = curr_data["rate_ref"] / (
                     curr_data["rate_currency"] or 1.0

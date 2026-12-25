@@ -37,6 +37,12 @@ msgid "Central Bank of the Republic of Turkey"
 msgstr "Türkiye Cumhuriyet Merkez Bankası"
 
 #. module: currency_rate_update_tcmb
+#: model:ir.actions.server,name:currency_rate_update_tcmb.ir_cron_update_missing_tcmb_rates_ir_actions_server
+#: model:ir.cron,cron_name:currency_rate_update_tcmb.ir_cron_update_missing_tcmb_rates
+msgid "Currency Rates Update (TCMB) hourly"
+msgstr "Döviz Kuru Güncellemesi (TCMB) saatlik"
+
+#. module: currency_rate_update_tcmb
 #: model:ir.model,name:currency_rate_update_tcmb.model_res_currency_rate_provider
 msgid "Currency Rates Provider"
 msgstr "Döviz Kuru Güncellemesi"
